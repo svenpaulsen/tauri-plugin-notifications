@@ -28,7 +28,8 @@ pub struct Notifications<R: Runtime>(AppHandle<R>);
 )]
 impl<R: Runtime> crate::NotificationsBuilder<R> {
     pub async fn show(self) -> crate::Result<()> {
-        let mut notification = imp::Notification::new(self.app.config().identifier.clone());
+        let mut notification =
+            imp::Notification::new(self.app.config().identifier.clone()).id(self.data.id);
 
         if let Some(title) = self
             .data
@@ -44,7 +45,7 @@ impl<R: Runtime> crate::NotificationsBuilder<R> {
             notification = notification.icon(icon);
         }
 
-        notification.show()?;
+        notification.show().await?;
 
         Ok(())
     }
@@ -101,6 +102,15 @@ impl<R: Runtime> Notifications<R> {
         )))
     }
 
+    /// Linux only: closes the notifications shown under these ids, as
+    /// far as they are still remembered (see `imp::shown`).
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub fn remove_active(&self, ids: Vec<i32>) -> crate::Result<()> {
+        imp::shown::close(move |id| ids.contains(&id));
+        Ok(())
+    }
+
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
     pub fn remove_active(&self, _ids: Vec<i32>) -> crate::Result<()> {
         Err(crate::Error::Io(std::io::Error::other(
             "Removing active notifications is not supported with notify-rust",
@@ -109,11 +119,18 @@ impl<R: Runtime> Notifications<R> {
 
     pub fn remove_active_identifiers(
         &self,
-        _notifications: Vec<crate::models::NotificationIdentifier>,
+        notifications: Vec<crate::models::NotificationIdentifier>,
     ) -> crate::Result<()> {
-        self.remove_active(Vec::new())
+        self.remove_active(notifications.into_iter().map(|n| n.id).collect())
     }
 
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub fn remove_all_active(&self) -> crate::Result<()> {
+        imp::shown::close(|_| true);
+        Ok(())
+    }
+
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
     pub fn remove_all_active(&self) -> crate::Result<()> {
         Err(crate::Error::Io(std::io::Error::other(
             "Removing active notifications is not supported with notify-rust",
@@ -177,6 +194,114 @@ mod imp {
         icon: Option<String>,
         /// The notification identifier
         identifier: String,
+        /// The id the caller addresses this notification by.
+        id: i32,
+    }
+
+    /// The notifications shown lately, by the id the caller gave them, so
+    /// that one can be replaced or closed again. The handle `show()`
+    /// returns is what closes a notification (`CloseNotification` with
+    /// the id the server gave it), and it knows that server id.
+    ///
+    /// Everything runs on one worker thread, in the order it was asked
+    /// for, D-Bus calls included: a show and a removal of the same id can
+    /// never overlap, and what was asked first happens first. The thread
+    /// is a plain one, as the calls block (see `show()` below).
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub mod shown {
+        use std::sync::mpsc::{channel, Sender};
+        use std::sync::OnceLock;
+
+        /// Each handle keeps its D-Bus connection open, so only so many
+        /// are kept — more than are on screen at once. The oldest makes
+        /// room by being closed: one that is no longer remembered could
+        /// never be taken back.
+        const REMEMBERED: usize = 16;
+
+        struct Shown {
+            id: i32,
+            handle: notify_rust::NotificationHandle,
+        }
+
+        enum Job {
+            Show {
+                id: i32,
+                notification: Box<notify_rust::Notification>,
+                done: Sender<()>,
+            },
+            Close(Box<dyn Fn(i32) -> bool + Send>),
+        }
+
+        fn worker() -> &'static Sender<Job> {
+            static WORKER: OnceLock<Sender<Job>> = OnceLock::new();
+            WORKER.get_or_init(|| {
+                let (jobs, queue) = channel::<Job>();
+                std::thread::Builder::new()
+                    .name("notifications".into())
+                    .spawn(move || {
+                        let mut shown: Vec<Shown> = Vec::new();
+                        for job in queue {
+                            match job {
+                                Job::Show {
+                                    id,
+                                    notification,
+                                    done,
+                                } => {
+                                    show_now(&mut shown, id, *notification);
+                                    let _ = done.send(());
+                                }
+                                Job::Close(wanted) => {
+                                    let (closing, kept): (Vec<_>, Vec<_>) =
+                                        shown.drain(..).partition(|s| wanted(s.id));
+                                    shown = kept;
+                                    for s in closing {
+                                        s.handle.close();
+                                    }
+                                }
+                            }
+                        }
+                    })
+                    .expect("failed to start the notification worker");
+                jobs
+            })
+        }
+
+        /// Shows the notification under `id`, in place of the one already
+        /// on screen under that id.
+        fn show_now(shown: &mut Vec<Shown>, id: i32, mut notification: notify_rust::Notification) {
+            if let Some(on_screen) = shown.iter().find(|s| s.id == id) {
+                notification.id(on_screen.handle.id());
+            }
+            let Ok(handle) = notification.show() else {
+                return;
+            };
+            // The previous handle under this id is for the notification
+            // this one replaced.
+            shown.retain(|s| s.id != id);
+            if shown.len() == REMEMBERED {
+                shown.remove(0).handle.close();
+            }
+            shown.push(Shown { id, handle });
+        }
+
+        /// Queues the notification; the receiver fires once it is out.
+        pub fn show(
+            id: i32,
+            notification: notify_rust::Notification,
+        ) -> std::sync::mpsc::Receiver<()> {
+            let (done, shown) = channel();
+            let _ = worker().send(Job::Show {
+                id,
+                notification: Box::new(notification),
+                done,
+            });
+            shown
+        }
+
+        /// Queues closing the remembered notifications `wanted` picks by id.
+        pub fn close(wanted: impl Fn(i32) -> bool + Send + 'static) {
+            let _ = worker().send(Job::Close(Box::new(wanted)));
+        }
     }
 
     impl Notification {
@@ -186,6 +311,13 @@ mod imp {
                 identifier: identifier.into(),
                 ..Default::default()
             }
+        }
+
+        /// Sets the id the caller addresses the notification by.
+        #[must_use]
+        pub const fn id(mut self, id: i32) -> Self {
+            self.id = id;
+            self
         }
 
         /// Sets the notification body.
@@ -212,7 +344,7 @@ mod imp {
         /// Shows the notification.
         // `current_exe()?` returns Result on Windows; Result is kept for that branch.
         #[allow(clippy::unnecessary_wraps)]
-        pub fn show(self) -> crate::Result<()> {
+        pub async fn show(self) -> crate::Result<()> {
             let mut notification = notify_rust::Notification::new();
             if let Some(body) = self.body {
                 notification.body(&body);
@@ -249,10 +381,22 @@ mod imp {
             // `show()` is synchronous and, with zbus built on tokio (any
             // host crate that enables that feature, e.g. ashpd), blocks on
             // zbus' own runtime — which panics on a tokio worker thread.
-            // The blocking pool is the one place that is allowed.
-            tauri::async_runtime::spawn_blocking(move || {
+            // So it runs off them: on the notification worker on Linux,
+            // on the blocking pool elsewhere.
+            // Awaited: when this returns the notification is out, so
+            // removing it right away finds it.
+            #[cfg(all(unix, not(target_os = "macos")))]
+            {
+                // Queued here, in the caller's order; only the wait for
+                // the worker goes to the blocking pool.
+                let shown = shown::show(self.id, notification);
+                let _ = tauri::async_runtime::spawn_blocking(move || shown.recv()).await;
+            }
+            #[cfg(not(all(unix, not(target_os = "macos"))))]
+            let _ = tauri::async_runtime::spawn_blocking(move || {
                 let _ = notification.show();
-            });
+            })
+            .await;
 
             Ok(())
         }
