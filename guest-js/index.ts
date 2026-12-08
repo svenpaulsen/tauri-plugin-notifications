@@ -7,6 +7,7 @@
 
 import {
   invoke,
+  type PermissionState,
   type PluginListener,
   addPluginListener,
 } from "@tauri-apps/api/core";
@@ -440,6 +441,27 @@ async function isPermissionGranted(): Promise<boolean> {
 }
 
 /**
+ * What the system grants, beyond the plain state.
+ */
+interface PermissionDetails {
+  permissionState: PermissionState;
+  /** Windows: who turned the notifications of the app off. */
+  deniedBy?: "application" | "user" | "groupPolicy" | "manifest";
+  /** macOS: how a granted notification shows up; `none` means not on screen. */
+  alertStyle?: "none" | "banner" | "alert";
+  /** macOS: whether notifications are kept in the notification center. */
+  notificationCenter?: boolean;
+}
+
+/**
+ * Reads what the system grants without asking the user: the state, plus
+ * who denied (Windows) and how granted notifications are presented (macOS).
+ */
+async function permissionDetails(): Promise<PermissionDetails> {
+  return await invoke("plugin:notifications|permission_details");
+}
+
+/**
  * Requests the permission to send notifications.
  * @example
  * ```typescript
@@ -820,6 +842,7 @@ async function onNotificationClicked(
 }
 
 export type {
+  PermissionDetails,
   Attachment,
   Options,
   Action,
@@ -837,6 +860,7 @@ export {
   sendNotification,
   requestPermission,
   isPermissionGranted,
+  permissionDetails,
   registerForPushNotifications,
   unregisterForPushNotifications,
   registerActionTypes,

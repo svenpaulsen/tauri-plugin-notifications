@@ -12,6 +12,7 @@ It allows all notification related features.
 
 permissions = [
   "allow-is-permission-granted",
+  "allow-permission-details",
   "allow-request-permission",
   "allow-register-for-push-notifications",
   "allow-unregister-for-push-notifications",

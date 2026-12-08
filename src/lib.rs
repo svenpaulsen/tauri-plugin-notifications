@@ -272,6 +272,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::register_for_push_notifications,
             commands::unregister_for_push_notifications,
             commands::is_permission_granted,
+            commands::permission_details,
             commands::register_action_types,
             commands::get_pending,
             commands::get_active,

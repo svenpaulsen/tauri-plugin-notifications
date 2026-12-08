@@ -230,6 +230,12 @@ impl<R: Runtime> Notifications<R> {
         Ok(response.permission_state)
     }
 
+    pub async fn permission_details(&self) -> crate::Result<crate::PermissionDetails> {
+        validation::require_bundle()?;
+
+        self.plugin.checkPermissions().await.parse()
+    }
+
     pub fn register_action_types(&self, types: Vec<ActionType>) -> crate::Result<()> {
         validation::require_bundle()?;
 

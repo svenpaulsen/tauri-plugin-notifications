@@ -104,6 +104,12 @@ impl<R: Runtime> Notifications<R> {
             .map_err(Into::into)
     }
 
+    pub async fn permission_details(&self) -> crate::Result<crate::PermissionDetails> {
+        self.permission_state()
+            .await
+            .map(crate::PermissionDetails::from_state)
+    }
+
     pub fn register_action_types(&self, types: Vec<ActionType>) -> crate::Result<()> {
         let mut args = HashMap::new();
         args.insert("types", types);

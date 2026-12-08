@@ -11,6 +11,61 @@ pub struct PermissionResponse {
     pub permission_state: PermissionState,
 }
 
+/// What the system grants, beyond the plain state.
+///
+/// Names the one that turned notifications off where the system tells
+/// (Windows), and how granted ones are presented where the user chooses
+/// that per app (macOS). Platforms that know no more than the state
+/// leave the rest empty.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionDetails {
+    pub permission_state: PermissionState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub denied_by: Option<DeniedBy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alert_style: Option<AlertStyle>,
+    /// Whether notifications are kept in the notification center.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notification_center: Option<bool>,
+}
+
+impl PermissionDetails {
+    #[must_use]
+    pub const fn from_state(permission_state: PermissionState) -> Self {
+        Self {
+            permission_state,
+            denied_by: None,
+            alert_style: None,
+            notification_center: None,
+        }
+    }
+}
+
+/// Who turned the notifications of the app off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DeniedBy {
+    /// The user, for this app.
+    Application,
+    /// The user, for every app.
+    User,
+    /// An administrator; the user cannot change it.
+    GroupPolicy,
+    /// The app's own manifest.
+    Manifest,
+}
+
+/// How a granted notification shows up on screen. `None` means it only
+/// lands in the notification center, if at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AlertStyle {
+    None,
+    Banner,
+    Alert,
+}
+
 #[cfg(feature = "push-notifications")]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -644,6 +699,36 @@ mod android {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn permission_details_read_what_the_platform_reports() {
+        let details: PermissionDetails = serde_json::from_str(
+            r#"{"permissionState":"granted","alertStyle":"none","notificationCenter":true}"#,
+        )
+        .expect("details with a presentation");
+        assert_eq!(details.permission_state, PermissionState::Granted);
+        assert_eq!(details.alert_style, Some(AlertStyle::None));
+        assert_eq!(details.notification_center, Some(true));
+
+        let details: PermissionDetails =
+            serde_json::from_str(r#"{"permissionState":"prompt"}"#).expect("the state alone");
+        assert_eq!(
+            details,
+            PermissionDetails::from_state(PermissionState::Prompt)
+        );
+    }
+
+    #[test]
+    fn permission_details_name_who_denied() {
+        let details = PermissionDetails {
+            denied_by: Some(DeniedBy::GroupPolicy),
+            ..PermissionDetails::from_state(PermissionState::Denied)
+        };
+        assert_eq!(
+            serde_json::to_string(&details).expect("serializable details"),
+            r#"{"permissionState":"denied","deniedBy":"groupPolicy"}"#
+        );
+    }
 
     #[test]
     fn test_attachment_creation() {

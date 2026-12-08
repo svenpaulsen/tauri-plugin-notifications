@@ -7,6 +7,7 @@ const COMMANDS: &[&str] = &[
     "notify",
     "request_permission",
     "is_permission_granted",
+    "permission_details",
     "register_for_push_notifications",
     "unregister_for_push_notifications",
     "register_action_types",

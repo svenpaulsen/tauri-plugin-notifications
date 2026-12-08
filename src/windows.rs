@@ -37,6 +37,31 @@ impl From<windows::core::Error> for crate::Error {
     }
 }
 
+/// `HRESULT_FROM_WIN32(ERROR_NOT_FOUND)`. An app id has no settings entry
+/// until it has shown a toast, and asking for its setting fails with this
+/// until then (observed, not documented). `Prompt` would wedge the caller
+/// — Windows has no runtime prompt, so `request_permission` only asks
+/// again — and the first toast is what creates the entry, so it counts
+/// as granted.
+const ERROR_NOT_FOUND_HRESULT: i32 = i32::from_ne_bytes(0x8007_0490_u32.to_ne_bytes());
+
+fn permission_details_for_setting(setting: NotificationSetting) -> PermissionDetails {
+    let denied_by = match setting {
+        NotificationSetting::Enabled => {
+            return PermissionDetails::from_state(PermissionState::Granted)
+        }
+        NotificationSetting::DisabledForApplication => DeniedBy::Application,
+        NotificationSetting::DisabledForUser => DeniedBy::User,
+        NotificationSetting::DisabledByGroupPolicy => DeniedBy::GroupPolicy,
+        NotificationSetting::DisabledByManifest => DeniedBy::Manifest,
+        _ => return PermissionDetails::from_state(PermissionState::Prompt),
+    };
+    PermissionDetails {
+        denied_by: Some(denied_by),
+        ..PermissionDetails::from_state(PermissionState::Denied)
+    }
+}
+
 /// Shared plugin state wrapped in Arc for thread-safe access.
 pub struct WindowsPlugin {
     app_id: String,
@@ -67,6 +92,12 @@ impl WindowsPlugin {
         Ok(ToastNotificationManager::CreateToastNotifierWithId(
             &HSTRING::from(&self.app_id),
         )?)
+    }
+
+    /// The app's notification setting, with the system's own error: the
+    /// caller tells a missing settings entry from a real failure by it.
+    fn setting(&self) -> windows::core::Result<NotificationSetting> {
+        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(&self.app_id))?.Setting()
     }
 
     fn action_types(&self) -> crate::Result<HashMap<String, ActionType>> {
@@ -525,13 +556,16 @@ impl<R: Runtime> Notifications<R> {
     }
 
     pub async fn permission_state(&self) -> crate::Result<PermissionState> {
-        match self.plugin.notifier()?.Setting()? {
-            NotificationSetting::Enabled => Ok(PermissionState::Granted),
-            NotificationSetting::DisabledForApplication
-            | NotificationSetting::DisabledForUser
-            | NotificationSetting::DisabledByGroupPolicy
-            | NotificationSetting::DisabledByManifest => Ok(PermissionState::Denied),
-            _ => Ok(PermissionState::Prompt),
+        Ok(self.permission_details().await?.permission_state)
+    }
+
+    pub async fn permission_details(&self) -> crate::Result<PermissionDetails> {
+        match self.plugin.setting() {
+            Ok(setting) => Ok(permission_details_for_setting(setting)),
+            Err(e) if e.code().0 == ERROR_NOT_FOUND_HRESULT => {
+                Ok(PermissionDetails::from_state(PermissionState::Granted))
+            }
+            Err(e) => Err(e.into()),
         }
     }
 
@@ -742,6 +776,17 @@ impl<R: Runtime> Notifications<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_disabled_setting_names_who_disabled_it() {
+        let details = permission_details_for_setting(NotificationSetting::DisabledByGroupPolicy);
+        assert_eq!(details.permission_state, PermissionState::Denied);
+        assert_eq!(details.denied_by, Some(DeniedBy::GroupPolicy));
+
+        let details = permission_details_for_setting(NotificationSetting::Enabled);
+        assert_eq!(details.permission_state, PermissionState::Granted);
+        assert_eq!(details.denied_by, None);
+    }
 
     /// PowerShell App User Model ID - always available on Windows.
     const POWERSHELL_APP_ID: &str =

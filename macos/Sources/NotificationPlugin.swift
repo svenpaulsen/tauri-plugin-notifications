@@ -260,7 +260,26 @@ class NotificationPlugin {
       permission = "prompt"
     }
 
-    return "{\"permissionState\":\"\(permission)\"}"
+    // The presentation only says something once the user has decided.
+    guard settings.authorizationStatus != .notDetermined else {
+      return "{\"permissionState\":\"\(permission)\"}"
+    }
+
+    let alertStyle: String
+    switch settings.alertStyle {
+    case .banner:
+      alertStyle = "banner"
+    case .alert:
+      alertStyle = "alert"
+    case .none:
+      alertStyle = "none"
+    @unknown default:
+      alertStyle = "none"
+    }
+    let notificationCenter = settings.notificationCenterSetting == .enabled
+
+    return "{\"permissionState\":\"\(permission)\",\"alertStyle\":\"\(alertStyle)\","
+      + "\"notificationCenter\":\(notificationCenter)}"
   }
 
   public func cancel(args: RustString) throws(FFIResult) {

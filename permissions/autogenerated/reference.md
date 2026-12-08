@@ -10,6 +10,7 @@ It allows all notification related features.
 #### This default permission set includes the following:
 
 - `allow-is-permission-granted`
+- `allow-permission-details`
 - `allow-request-permission`
 - `allow-register-for-push-notifications`
 - `allow-unregister-for-push-notifications`
@@ -323,6 +324,32 @@ Enables the notify command without any pre-configured scope.
 <td>
 
 Denies the notify command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`notifications:allow-permission-details`
+
+</td>
+<td>
+
+Enables the permission_details command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`notifications:deny-permission-details`
+
+</td>
+<td>
+
+Denies the permission_details command without any pre-configured scope.
 
 </td>
 </tr>

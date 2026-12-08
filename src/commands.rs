@@ -4,7 +4,7 @@
 
 use tauri::{command, plugin::PermissionState, AppHandle, Runtime, State};
 
-use crate::{NotificationData, NotificationIdentifier, Notifications, Result};
+use crate::{NotificationData, NotificationIdentifier, Notifications, PermissionDetails, Result};
 
 #[command]
 pub async fn is_permission_granted<R: Runtime>(
@@ -17,6 +17,14 @@ pub async fn is_permission_granted<R: Runtime>(
         PermissionState::Denied => Ok(Some(false)),
         PermissionState::Prompt | PermissionState::PromptWithRationale => Ok(None),
     }
+}
+
+#[command]
+pub async fn permission_details<R: Runtime>(
+    _app: AppHandle<R>,
+    notification: State<'_, Notifications<R>>,
+) -> Result<PermissionDetails> {
+    notification.permission_details().await
 }
 
 #[command]

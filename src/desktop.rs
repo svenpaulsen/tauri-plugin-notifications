@@ -77,6 +77,12 @@ impl<R: Runtime> Notifications<R> {
         Ok(PermissionState::Granted)
     }
 
+    pub async fn permission_details(&self) -> crate::Result<crate::PermissionDetails> {
+        Ok(crate::PermissionDetails::from_state(
+            PermissionState::Granted,
+        ))
+    }
+
     pub async fn pending(&self) -> crate::Result<Vec<crate::PendingNotification>> {
         Err(crate::Error::Io(std::io::Error::other(
             "Pending notifications are not supported with notify-rust",
